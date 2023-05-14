@@ -5,7 +5,9 @@ import ast
 
 stub = modal.Stub("smol-developer-v1")
 generatedDir = "generated"
-openai_image = modal.Image.debian_slim().pip_install("openai")
+openai_image = modal.Image.debian_slim().pip_install("openai", "tiktoken")
+openai_model = "gpt-4" # or 'gpt-3.5-turbo',
+openai_model_max_tokens = 2000 # i wonder how to tweak this properly
 
 
 @stub.function(
@@ -16,29 +18,38 @@ openai_image = modal.Image.debian_slim().pip_install("openai")
         backoff_coefficient=2.0,
         initial_delay=1.0,
     ),
-    concurrency_limit=5,
-    timeout=120,
+    # concurrency_limit=5,
+    # timeout=120,
 )
 def generate_response(system_prompt, user_prompt, *args):
     import openai
+    import tiktoken
+
+    def reportTokens(prompt):
+        encoding = tiktoken.encoding_for_model(openai_model)
+        # print number of tokens in light gray, with first 10 characters of prompt in green
+        print("\033[37m" + str(len(encoding.encode(prompt))) + " tokens\033[0m" + " in prompt: " + "\033[92m" + prompt[:50] + "\033[0m")
+        
 
     # Set up your OpenAI API credentials
     openai.api_key = os.environ["OPENAI_API_KEY"]
 
     messages = []
     messages.append({"role": "system", "content": system_prompt})
+    reportTokens(system_prompt)
     messages.append({"role": "user", "content": user_prompt})
+    reportTokens(user_prompt)
     # loop thru each arg and add it to messages alternating role between "assistant" and "user"
     role = "assistant"
     for value in args:
         messages.append({"role": role, "content": value})
+        reportTokens(value)
         role = "user" if role == "assistant" else "assistant"
 
     params = {
-        # 'model': 'gpt-3.5-turbo',
-        "model": "gpt-4",
+        "model": openai_model,
         "messages": messages,
-        "max_tokens": 1500,
+        "max_tokens": openai_model_max_tokens,
         "temperature": 0,
     }
 
@@ -69,11 +80,22 @@ def generate_file(filename, filepaths_string=None, shared_dependencies=None, pro
     We have broken up the program into per-file generation. 
     Now your job is to generate only the code for the file {filename}. 
     Make sure to have consistent filenames if you reference other files we are also generating.
+    
     Remember that you must obey 3 things: 
        - you are generating code for the file {filename}
        - do not stray from the names of the files and the shared dependencies we have decided on
-       - MOST IMPORTANT OF ALL - the purpose of our app is {prompt} - every line of code you generate must be valid code.
+       - MOST IMPORTANT OF ALL - the purpose of our app is {prompt} - every line of code you generate must be valid code. Do not include code fences in your response, for example
+    
+    Bad response:
+    ```javascript 
+    console.log("hello world")
+    ```
+    
+    Good response:
+    console.log("hello world")
+    
     Begin generating the code now.
+
     """,
     )
 
@@ -81,13 +103,13 @@ def generate_file(filename, filepaths_string=None, shared_dependencies=None, pro
 
 
 @stub.local_entrypoint()
-def main(prompt, file=None):
+def main(prompt, directory=generatedDir, file=None):
     # read file from prompt if it ends in a .md filetype
     if prompt.endswith(".md"):
         with open(prompt, "r") as promptfile:
             prompt = promptfile.read()
 
-    print("hi its me, the smol developer! you have asked me to")
+    print("hi its me, 🐣the smol developer🐣! you said you wanted:")
     # print the prompt in green color
     print("\033[92m" + prompt + "\033[0m")
 
@@ -122,9 +144,9 @@ def main(prompt, file=None):
             # check file
             print("file", file)
             filename, filecode = generate_file(file, filepaths_string=filepaths_string, shared_dependencies=shared_dependencies, prompt=prompt)
-            write_file(filename, filecode)
+            write_file(filename, filecode, directory)
         else:
-            clean_dir()
+            clean_dir(directory)
 
             # understand shared dependencies
             shared_dependencies = generate_response.call(
@@ -139,48 +161,49 @@ def main(prompt, file=None):
             the files we have decided to generate are: {filepaths_string}
 
             Now that we have a list of files, we need to understand what dependencies they share.
-            Please name and briefly describe what is shared between the files we are generating, including filenames, variables, data schemas, DOM elements and id's, message names, and function names.
+            Please name and briefly describe what is shared between the files we are generating, including exported variables, data schemas, id names of every DOM elements that javascript functions will use, message names, and function names.
+            Exclusively focus on the names of the shared dependencies, and do not add any other explanation.
             """,
                 prompt,
             )
             print(shared_dependencies)
             # write shared dependencies as a md file inside the generated directory
-            write_file("shared_dependencies.md", shared_dependencies)
+            write_file("shared_dependencies.md", shared_dependencies, directory)
             
             # Existing for loop
             for filename, filecode in generate_file.map(
-                list_actual, kwargs=dict(filepaths_string=filepaths_string, shared_dependencies=shared_dependencies, prompt=prompt)
+                list_actual, order_outputs=False, kwargs=dict(filepaths_string=filepaths_string, shared_dependencies=shared_dependencies, prompt=prompt)
             ):
-                write_file(filename, filecode)
+                write_file(filename, filecode, directory)
 
 
     except ValueError:
         print("Failed to parse result: " + result)
 
 
-def write_file(filename, filecode):
+def write_file(filename, filecode, directory):
     # Output the filename in blue color
     print("\033[94m" + filename + "\033[0m")
     print(filecode)
 
     # Open the file in write mode
-    with open(generatedDir + "/" + filename, "w") as file:
+    with open(directory + "/" + filename, "w") as file:
         # Write content to the file
         file.write(filecode)
 
 
-def clean_dir():
+def clean_dir(directory):
     import shutil
 
-    extensions_to_skip = ['.png', '.jpg', '.jpeg']  # Add more extensions if needed
+    extensions_to_skip = ['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.svg', '.ico', '.tif', '.tiff']  # Add more extensions if needed
 
     # Check if the directory exists
-    if os.path.exists(generatedDir):
+    if os.path.exists(directory):
         # If it does, iterate over all files and directories
-        for root, dirs, files in os.walk(generatedDir):
+        for root, dirs, files in os.walk(directory):
             for file in files:
                 _, extension = os.path.splitext(file)
                 if extension not in extensions_to_skip:
                     os.remove(os.path.join(root, file))
     else:
-        os.makedirs(generatedDir, exist_ok=True)
+        os.makedirs(directory, exist_ok=True)
